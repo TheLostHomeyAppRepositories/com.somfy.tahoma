@@ -552,6 +552,8 @@ class WindowCoveringsDevice extends Device
 		else
 		{
 			// New value from Tahoma
+			await this.setCapabilityValue('pedestrian', value);
+
 			// trigger flows
 			const tokens = {
 				pedestrian: value,
@@ -560,7 +562,7 @@ class WindowCoveringsDevice extends Device
 		}
 	}
 
-	updatePedestrianState(value)
+	async updatePedestrianState(value)
 	{
 		const pedestrianState = (value === 'pedestrian');
 		if (this.lastPedestrianState === pedestrianState)
@@ -569,10 +571,10 @@ class WindowCoveringsDevice extends Device
 		}
 
 		this.lastPedestrianState = pedestrianState;
-		this.triggerCapabilityListener('pedestrian', pedestrianState,
+		await this.triggerCapabilityListener('pedestrian', pedestrianState,
 		{
 			fromCloudSync: true,
-		}).catch(this.error);
+		});
 	}
 
 	async onCapabilityWindowcoveringsClosed(value, opts)
@@ -687,7 +689,7 @@ class WindowCoveringsDevice extends Device
 					this.homey.app.logStates(`${this.getName()}: ${this.openClosedStateName} = ${openClosedState.value}`);
 					if (this.hasCapability('pedestrian'))
 					{
-						this.updatePedestrianState(openClosedState.value);
+						await this.updatePedestrianState(openClosedState.value);
 					}
 				}
 
@@ -930,7 +932,7 @@ class WindowCoveringsDevice extends Device
 								{
 									if (this.hasCapability('pedestrian'))
 									{
-										this.updatePedestrianState(deviceState.value);
+										await this.updatePedestrianState(deviceState.value);
 									}
 
 									// Position feedback in this event takes precedence over the binary state.

@@ -26,10 +26,19 @@ class InteriorBlindDevice extends WindowCoveringsDevice {
 		{
 			controllableName = dd.controllableName.toString().toLowerCase();
 		}
+		this.controllableName = controllableName;
 
 		if (!this.hasCapability('my_position'))
 		{
 			await this.addCapability('my_position');
+		}
+		if ((controllableName === 'ogp:shutter') && !this.hasCapability('windowcoverings_set'))
+		{
+			await this.addCapability('windowcoverings_set');
+		}
+		if ((controllableName === 'ogp:shutter') && !this.hasCapability('windowcoverings_closed'))
+		{
+			await this.addCapability('windowcoverings_closed');
 		}
 		if (controllableName === 'profalux868:profalux868rollershutter')
 		{
@@ -38,19 +47,25 @@ class InteriorBlindDevice extends WindowCoveringsDevice {
 
 		await super.onInit();
 
-		if (controllableName === 'ogp:blind')
+		if ((controllableName === 'ogp:blind') || (controllableName === 'ogp:shutter'))
 		{
 			this.myCommand = 'goToAlias';
 			this.myParameter = ['1'];
 		}
 
-		this.positionStateName = '';
-		this.openClosedStateName = '';
+		if (controllableName !== 'ogp:shutter')
+		{
+			this.positionStateName = '';
+			this.openClosedStateName = '';
+		}
 		this.boostSync = true;
 	}
 
 	async sync() {
-		// No states are available so no need to call anything
+		if (this.controllableName === 'ogp:shutter')
+		{
+			await super.sync();
+		}
 	}
 
 }

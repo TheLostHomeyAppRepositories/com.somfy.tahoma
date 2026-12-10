@@ -131,6 +131,82 @@ test('the three logged controllable types are discoverable using existing driver
 	}
 });
 
+test('OGP gates use state feedback and advertised pedestrian aliases', async () =>
+{
+	const driver = create('drivers\\io_sliding_gate\\driver.js', 'ogp:Gate', []);
+	await driver.onInit();
+	driver.homey.app.getDeviceData = async () => [driver.data];
+	assert.equal((await driver.onReceiveSetupData()).length, 1);
+
+	const device = create('drivers\\io_sliding_gate\\device.js', 'ogp:Gate',
+		['pedestrian', 'windowcoverings_state']);
+	device.homey.app.getDeviceData = async () => [{
+		...device.data,
+		attributes: [{
+			name: 'core:SupportedAliases',
+			value: [{ id: '42', type: 'pedestrian', features: ['openClose'] }],
+		}],
+	}];
+	device.driver.triggerPedestrianChange = () => {};
+	await device.onInit();
+	assert.equal(device.hasCapability('pedestrian'), true);
+	assert.equal(device.hasCapability('windowcoverings_closed'), true);
+	assert.equal(device.hasCapability('windowcoverings_set'), false);
+	assert.equal(device.openClosedStateName, 'core:OpenClosedState');
+
+	await device.syncEvents([{
+		name: 'DeviceStateChangedEvent',
+		deviceURL: device.data.deviceURL,
+		deviceStates: [{ name: 'core:OpenClosedState', value: 'closed' }],
+	}], false);
+	assert.equal(device.values.windowcoverings_state, 'down');
+	assert.equal(device.values.windowcoverings_closed, true);
+	assert.equal(device.values.pedestrian, false);
+
+	await device.listeners.pedestrian(true);
+	assert.deepEqual(device.actions.pop(), { name: 'goToAlias', parameters: ['42'] });
+});
+
+test('OGP gates do not expose pedestrian control without an advertised alias', async () =>
+{
+	const device = create('drivers\\io_sliding_gate\\device.js', 'ogp:Gate',
+		['pedestrian', 'windowcoverings_state']);
+	device.homey.app.getDeviceData = async () => [{ ...device.data, attributes: [] }];
+	await device.onInit();
+	assert.equal(device.hasCapability('pedestrian'), false);
+});
+
+test('existing RTS-paired OGP gates gain advertised state and pedestrian support', async () =>
+{
+	const device = create('drivers\\rts_gate_opener\\device.js', 'ogp:Gate',
+		['open_button', 'close_button', 'stop_button']);
+	device.homey.app.getDeviceMetadata = async () => ({
+		definition: {
+			commands: [{ commandName: 'goToAlias', nparams: 1 }],
+			states: [{ qualifiedName: 'core:OpenClosedPedestrianState' }],
+		},
+		attributes: [{
+			name: 'core:SupportedAliases',
+			value: [{ id: '9', type: 'pedestrian' }],
+		}],
+	});
+	device.homey.app.isLoggedIn = () => true;
+	device.homey.app.getDeviceStates = async () => [
+		{ name: 'core:OpenClosedPedestrianState', value: 'pedestrian' },
+	];
+	device.driver.triggerPedestrianChange = () => {};
+	await device.onInit();
+	assert.equal(device.hasCapability('pedestrian'), true);
+	assert.equal(device.hasCapability('windowcoverings_closed'), true);
+
+	await device.sync();
+	assert.equal(device.values.pedestrian, true);
+	assert.equal(device.values.windowcoverings_closed, false);
+
+	await device.listeners.pedestrian(true);
+	assert.deepEqual(device.actions.pop(), { name: 'goToAlias', parameters: ['9'] });
+});
+
 test('Velux interior blinds use the same groupable Homey class as roller shutters', () =>
 {
 	const interior = JSON.parse(fs.readFileSync(path.join(root, 'drivers/io_velux_interior_blind/driver.compose.json'), 'utf8'));
@@ -216,6 +292,64 @@ test('OGP blinds restore My on existing devices and use the advertised alias', a
 	await device.onSettings({ newSettings: { invertUpDown: true }, changedKeys: ['invertUpDown'] });
 	assert.equal((await sendState(device, 'up')).name, 'close');
 	assert.equal((await sendState(device, 'down')).name, 'open');
+});
+
+test('OGP shutters support position feedback and the favorite alias on both pairing paths', async () =>
+{
+	for (const [filename, initialCapabilities] of [
+		['drivers\\rts_interior_blind\\device.js', ['windowcoverings_state', 'my_position']],
+		['drivers\\io_velux_roller_shutter\\device.js',
+			['windowcoverings_state', 'windowcoverings_set', 'windowcoverings_closed']],
+	])
+	{
+		const device = create(filename, 'ogp:Shutter', initialCapabilities);
+		await device.onInit();
+		assert.equal(device.hasCapability('windowcoverings_set'), true);
+		assert.equal(device.hasCapability('windowcoverings_closed'), true);
+		assert.equal(device.hasCapability('my_position'), true);
+
+		device.homey.app.isLoggedIn = () => true;
+		device.homey.app.getDeviceStates = async () => [
+			{ name: 'core:OpenClosedState', value: 'open' },
+			{ name: 'core:ClosureState', value: 25 },
+		];
+		await device.sync();
+		assert.equal(device.values.windowcoverings_state, 'idle');
+		assert.equal(device.values.windowcoverings_set, 0.75);
+		assert.equal(device.values.windowcoverings_closed, false);
+
+		await device.syncEvents([{
+			name: 'DeviceStateChangedEvent',
+			deviceURL: device.data.deviceURL,
+			deviceStates: [
+				{ name: 'core:OpenClosedState', value: 'closed' },
+				{ name: 'core:ClosureState', value: 100 },
+			],
+		}], false);
+		assert.equal(device.values.windowcoverings_state, 'down');
+		assert.equal(device.values.windowcoverings_set, 0);
+		assert.equal(device.values.windowcoverings_closed, true);
+
+		device.executionCmd = '';
+		device.executionId = null;
+		await device.listeners.windowcoverings_set(0.4);
+		assert.deepEqual(device.actions[device.actions.length - 1],
+			{ name: 'setClosure', parameters: [60] });
+
+		device.executionCmd = '';
+		device.executionId = null;
+		await device.listeners.my_position();
+		assert.deepEqual(device.actions[device.actions.length - 1],
+			{ name: 'goToAlias', parameters: ['1'] });
+	}
+});
+
+test('MY position flow accepts OGP shutters paired as Velux roller shutters', () =>
+{
+	const card = JSON.parse(fs.readFileSync(
+		path.join(root, '.homeycompose/flow/actions/set_my_position.json'), 'utf8',
+	));
+	assert.ok(card.args[0].filter.split('|').includes('io_velux_roller_shutter'));
 });
 
 test('OGP awnings support retract, extend, stop and My without position feedback', async () =>

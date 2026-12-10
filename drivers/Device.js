@@ -353,6 +353,11 @@ class Device extends Homey.Device
 
 	async onCapability(capabilityXRef, value, opts)
 	{
+		if (!Array.isArray(this.executionCommands))
+		{
+			this.executionCommands = [];
+		}
+
 		if (!opts || !opts.fromCloudSync)
 		{
 			let somfyValue = value;
@@ -796,6 +801,21 @@ class Device extends Homey.Device
 			return;
 		}
 
+		if (!Array.isArray(events))
+		{
+			this.logInformationSafe(this.getName(),
+				{
+					message: 'Invalid device events payload',
+					stack: { type: typeof events },
+				});
+			return;
+		}
+
+		if (!Array.isArray(this.executionCommands))
+		{
+			this.executionCommands = [];
+		}
+
 		// get the url including the #n on the end if there is one
 		let myURL;
 		if (this.combineSubURLs)
@@ -818,12 +838,17 @@ class Device extends Homey.Device
 			&& CapabilitiesXRef.some((entry) => entry.homeyName === 'measure_battery');
 
 		// Get the capability values for this device
-		const oldCapabilityStates = this.getState();
+		const oldCapabilityStates = this.getState() || {};
 
 		// Process events sequentially so they are in the correct order
 		// For each event that has been received
 		for (const event of events)
 		{
+			if (!event || (typeof event !== 'object'))
+			{
+				continue;
+			}
+
 			// Ensure we are processing a state changed event
 			if (event.name === 'DeviceStateChangedEvent')
 			{
@@ -857,7 +882,7 @@ class Device extends Homey.Device
 						}
 
 						// look up the entry so we can get all the Homey capability, etc
-						for (const xRefEntry of CapabilitiesXRef)
+						for (const xRefEntry of (Array.isArray(CapabilitiesXRef) ? CapabilitiesXRef : []))
 						{
 							const somfyNames = Array.isArray(xRefEntry.somfyNameGet)
 								? xRefEntry.somfyNameGet
@@ -1001,14 +1026,19 @@ class Device extends Homey.Device
 					// A command is being executed so check if we already know about it
 					for (const eventAction of event.actions)
 					{
+						if (!eventAction || (typeof eventAction !== 'object'))
+						{
+							continue;
+						}
+
 						if (myURL === eventAction.deviceURL)
 						{
 							// Check if this command is already in the execution array
-							const idx = this.executionCommands.findIndex((element2) => element2.name === eventAction.command);
+							const idx = this.executionCommands.findIndex((element2) => element2 && element2.name === eventAction.command);
 							if (idx < 0)
 							{
 								// Not known so record it and boost the events interval
-								const newIdx = this.executionCommands.push({ id: event.execId, name: eventAction.command });
+								const newIdx = this.executionCommands.push({ id: event.execId, name: eventAction.command }) - 1;
 								if (!local && this.boostSync)
 								{
 									if (!await app.boostSync())
@@ -1026,7 +1056,7 @@ class Device extends Homey.Device
 				if ((event.newState === 'COMPLETED') || (event.newState === 'FAILED'))
 				{
 					// Check if we know about this command
-					const idx = this.executionCommands.findIndex((element2) => element2.id === event.execId);
+					const idx = this.executionCommands.findIndex((element2) => element2 && element2.id === event.execId);
 					if (idx >= 0)
 					{
 						// We did know so unreference our event boost
@@ -1049,7 +1079,7 @@ class Device extends Homey.Device
 				}
 				else if (event.newState === 'QUEUED_GATEWAY_SIDE')
 				{
-					const idx = this.executionCommands.findIndex((element2) => element2.id === event.execId);
+					const idx = this.executionCommands.findIndex((element2) => element2 && element2.id === event.execId);
 					if (idx >= 0)
 					{
 						this.setWarning(this.homey.__('command_queued')).catch(this.error);

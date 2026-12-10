@@ -35,7 +35,7 @@
     "ru": "Сердце вашего умного дома",
     "ko": "스마트 홈의 중심"
   },
-  "version": "4.0.171",
+  "version": "4.0.172",
   "compatibility": ">=12.0.0",
   "permissions": [
     "homey:manager:api"
@@ -553,7 +553,7 @@
           {
             "name": "device",
             "type": "device",
-            "filter": "driver_id=io_gate|io_sliding_gate"
+            "filter": "driver_id=io_gate|io_sliding_gate|rts_gate_opener"
           }
         ],
         "id": "pedestrian_changed"
@@ -3218,7 +3218,7 @@
           {
             "name": "device",
             "type": "device",
-            "filter": "driver_id=rts_interior_venetian_blind|io_roller_shutter_quiet|io_garage_door_partial|io_roller_shutter|io_horizontal_awning|rts_interior_blind|rts_interior_curtain|rts_dimmable_light"
+            "filter": "driver_id=rts_interior_venetian_blind|io_roller_shutter_quiet|io_garage_door_partial|io_roller_shutter|io_velux_roller_shutter|io_horizontal_awning|rts_interior_blind|rts_interior_curtain|rts_dimmable_light"
           }
         ]
       },
@@ -3357,7 +3357,7 @@
           {
             "name": "device",
             "type": "device",
-            "filter": "driver_id=io_sliding_gate"
+            "filter": "driver_id=io_sliding_gate|rts_gate_opener"
           }
         ],
         "id": "set_pedestrian"

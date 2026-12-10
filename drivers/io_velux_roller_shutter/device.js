@@ -15,10 +15,26 @@ class VeluxRollerShutterDevice extends WindowCoveringsDevice {
 			this.removeCapability('lock_state').catch(this.error);
 		}
 
+		const dd = this.getData();
+		const controllableName = dd.controllableName
+			? dd.controllableName.toString().toLowerCase()
+			: '';
+
+		if ((controllableName === 'ogp:shutter') && !this.hasCapability('my_position'))
+		{
+			await this.addCapability('my_position');
+		}
+
 		await super.onInit();
 
-		if (!this.hasCapability('quwindowcoverings_closedick_open')) {
+		if (!this.hasCapability('windowcoverings_closed')) {
 			this.addCapability('windowcoverings_closed').catch(this.error);
+		}
+
+		if (controllableName === 'ogp:shutter')
+		{
+			this.myCommand = 'goToAlias';
+			this.myParameter = ['1'];
 		}
 
 		this.registerCapabilityListener('quiet_mode', this.onCapabilityQuietMode.bind(this));

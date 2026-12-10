@@ -61,7 +61,7 @@ class SlidingGateDevice extends WindowCoveringsDevice
     {
         if (!opts || !opts.fromCloudSync)
         {
-            if (this.controllableName !== 'io:dynamicgateiocomponent')
+            if (!this.usesPedestrianAlias)
             {
                 return super.onCapabilityPedestrian(value, opts);
             }
@@ -127,10 +127,13 @@ class SlidingGateDevice extends WindowCoveringsDevice
 			this.controllableName = dd.controllableName.toString().toLowerCase();
 		}
 
-        const isDynamicGate = (this.controllableName === 'io:dynamicgateiocomponent');
-        this.dynamicPedestrianAliasId = isDynamicGate ? await this.resolveDynamicGatePedestrianAliasId() : '';
+        this.usesPedestrianAlias = ((this.controllableName === 'io:dynamicgateiocomponent')
+            || (this.controllableName === 'ogp:gate'));
+        this.dynamicPedestrianAliasId = this.usesPedestrianAlias
+            ? await this.resolveDynamicGatePedestrianAliasId()
+            : '';
 
-        if (isDynamicGate)
+        if (this.usesPedestrianAlias)
         {
             if (this.dynamicPedestrianAliasId)
             {
@@ -172,10 +175,14 @@ class SlidingGateDevice extends WindowCoveringsDevice
 			this.setPositionActionName = ''; // Device is not positionable
 		}
 
-        if (isDynamicGate)
+        if (this.usesPedestrianAlias)
         {
             this.openClosedStateName = 'core:OpenClosedState';
             this.myCommand = 'goToAlias'; // Name of the command to set the My position
+            if (!this.hasCapability('windowcoverings_closed'))
+            {
+                this.addCapability('windowcoverings_closed').catch(this.error);
+            }
         }
         else
         {

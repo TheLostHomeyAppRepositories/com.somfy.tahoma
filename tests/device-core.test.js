@@ -23,6 +23,7 @@ function create(DeviceType = Device)
 	device.driver = {};
 	device.values = {};
 	device.getCapabilityValue = (name) => device.values[name];
+	device.getState = () => device.values;
 	device.setCapabilityValue = async (name, value) => { device.values[name] = value; };
 	device.capabilities = new Set();
 	device.hasCapability = (name) => device.capabilities.has(name);
@@ -97,6 +98,48 @@ test('replacing a running capability command cancels it through the device owner
 	assert.deepEqual(cancellations[0], ['Blind', 'old', false, url]);
 	assert.equal(actions.length, 1);
 	assert.equal(device.executionCommands[0].id, 'one');
+});
+
+test('event sync initializes missing execution tracking and records registered commands', async () =>
+{
+	const { device } = create();
+	delete device.executionCommands;
+	device.homey.app.isLocalDevice = () => false;
+
+	await device.syncEventsList([{
+		name: 'ExecutionRegisteredEvent',
+		execId: 'external',
+		actions: [null, { deviceURL: url, command: 'open' }],
+	}], [], true);
+
+	assert.deepEqual(plain(device.executionCommands), [{ id: 'external', name: 'open' }]);
+});
+
+test('event sync removes a command when boost activation fails', async () =>
+{
+	const { device } = create();
+	device.boostSync = true;
+	device.homey.app.isLocalDevice = () => false;
+	device.homey.app.boostSync = async () => false;
+
+	await device.syncEventsList([{
+		name: 'ExecutionRegisteredEvent',
+		execId: 'external',
+		actions: [{ deviceURL: url, command: 'open' }],
+	}], [], false);
+
+	assert.deepEqual(device.executionCommands, []);
+});
+
+test('event sync safely ignores invalid event payloads', async () =>
+{
+	const { device, logs } = create();
+	delete device.executionCommands;
+
+	await device.syncEventsList(undefined, [], true);
+
+	assert.equal(device.executionCommands, undefined);
+	assert.ok(logs.some(([source, details]) => source === 'Blind' && details.message === 'Invalid device events payload'));
 });
 
 test('cloud-originated capability changes update state without sending another physical command', async () =>

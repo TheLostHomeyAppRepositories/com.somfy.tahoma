@@ -9,7 +9,7 @@
 		{
 			"name": "device",
 			"type": "device",
-			"filter": "driver_id=io_sliding_gate"
+			"filter": "driver_id=io_sliding_gate|rts_gate_opener"
 		}
 	]
 }
