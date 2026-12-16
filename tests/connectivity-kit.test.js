@@ -62,6 +62,7 @@ function load(relativePath)
 			return load(path.relative(root, path.resolve(path.dirname(filename), `${name}.js`)));
 		},
 		clearTimeout,
+		setImmediate,
 	}, { filename });
 	modules.set(filename, module.exports);
 	return module.exports;
@@ -378,6 +379,23 @@ test('OGP awning inversion works at startup and after changing settings', async 
 	assert.equal((await sendState(device, 'up')).name, 'rollUp');
 	assert.equal((await sendState(device, 'down')).name, 'rollOut');
 	assert.equal((await sendState(device, 'idle')).name, 'stop');
+});
+
+test('io Awning Valance inversion works at startup and after changing settings', async () =>
+{
+	for (const invertUpDown of [false, true])
+	{
+		const device = create('drivers\\io_horizontal_awning\\device.js', 'io:AwningValanceIOComponent',
+			['windowcoverings_state', 'windowcoverings_set'], { invertUpDown });
+		await device.onInit();
+		assert.equal((await sendState(device, 'up')).name, invertUpDown ? 'close' : 'open');
+		assert.equal((await sendState(device, 'down')).name, invertUpDown ? 'open' : 'close');
+		assert.equal((await sendState(device, 'idle')).name, 'stop');
+
+		await device.onSettings({ newSettings: { invertUpDown: !invertUpDown }, changedKeys: ['invertUpDown'] });
+		assert.equal((await sendState(device, 'up')).name, invertUpDown ? 'open' : 'close');
+		assert.equal((await sendState(device, 'down')).name, invertUpDown ? 'close' : 'open');
+	}
 });
 
 test('legacy RTS blind and awning commands remain unchanged', async () =>
