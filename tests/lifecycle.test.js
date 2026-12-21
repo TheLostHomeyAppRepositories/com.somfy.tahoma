@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createApp } = require('./helpers/harness');
+const { createApp, plain } = require('./helpers/harness');
 
 function prepare(pro, initialSettings = {}, env)
 {
@@ -183,6 +183,62 @@ test('mDNS discovery passes a saved local token to the local login', async () =>
 		port: 8443,
 	});
 	assert.deepEqual(received, ['', '', 'europe', 'saved-token']);
+});
+
+test('mDNS connects a PIN-scoped token without overwriting cloud credentials or disabling cloud sync', async () =>
+{
+	const pin = '1234-5678-9012';
+	const { app, settings } = createApp({
+		username: 'cloud@example.test',
+		password: 'cloud-password',
+		localConnections: { [pin]: 'saved-token' },
+	});
+	app.homeyIP = '192.0.2.1';
+	app.getLocalClientForBridge = () => ({});
+	let received;
+	app.doLocalLoginForClient = async (...args) => { received = args; return true; };
+	await app.mDNSBridgesUpdate({
+		txt: { gateway_pin: pin },
+		address: '192.0.2.2',
+		fullname: `gateway-${pin}.local`,
+		port: 8443,
+	});
+	assert.equal(received[1], '');
+	assert.equal(received[4], 'saved-token');
+	assert.equal(received[6], false);
+	assert.equal(settings.username, 'cloud@example.test');
+	assert.equal(settings.password, 'cloud-password');
+	assert.equal(app.localOnly, false);
+});
+
+test('local polling uses each bridge token independently when the cloud account is unavailable', async () =>
+{
+	const firstPin = '1234-5678-9012';
+	const secondPin = '9876-5432-1098';
+	const { app } = createApp({
+		username: 'cloud@example.test',
+		password: 'cloud-password',
+		localConnections: { [firstPin]: 'first-token', [secondPin]: 'second-token' },
+	});
+	app.localBridges = [{ pin: firstPin }, { pin: secondPin }];
+	const clients = {
+		[firstPin]: { authenticated: false, getEvents: async () => [{ id: 'first' }] },
+		[secondPin]: { authenticated: false, getEvents: async () => [{ id: 'second' }] },
+	};
+	const attempts = [];
+	let events;
+	app.getLocalClientForBridge = (bridge) => clients[bridge.pin];
+	app.doLocalLoginForClient = async (client, username, password, region, token, bridge) =>
+	{
+		attempts.push([bridge.pin, token]);
+		client.authenticated = true;
+		return true;
+	};
+	app.syncEvents = async (received, local) => { events = { received, local }; };
+	await app.syncAllLocalBridges();
+	assert.deepEqual(attempts, [[firstPin, 'first-token'], [secondPin, 'second-token']]);
+	assert.deepEqual(plain(events), { received: [{ id: 'first' }, { id: 'second' }], local: true });
+	assert.equal(app.localPollingNoPinMatchLogged, false);
 });
 
 test('boost/unboost preserves queue counts and automatically times out missing completion events', async () =>

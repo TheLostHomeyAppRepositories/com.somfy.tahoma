@@ -70,6 +70,90 @@ test('a local token can be saved without creating a cloud account', async () =>
 	await assert.rejects(app.saveAccountSession({ username: first, localToken: 'local-token' }), /both a valid email address and password/);
 });
 
+test('PIN-scoped local connections coexist with cloud accounts and route only to their own bridge', async () =>
+{
+	const otherPin = '9876-5432-1098';
+	const { app, settings } = createApp({ username: first, password: 'cloud-password', accountSessions: [session(first)] });
+	app.validateLocalConnection = async () => false;
+	app.startSync = async () => {};
+	const firstLocal = await app.saveAccountSession({ connectionType: 'local', bridgePin: pin, localToken: ' first-token ' });
+	await app.saveAccountSession({ connectionType: 'local', bridgePin: otherPin, localToken: 'second-token' });
+	assert.equal(firstLocal.validated, false);
+	assert.equal(firstLocal.settingsId, `__local_token__:${pin}`);
+	assert.equal(settings.username, first);
+	assert.equal(settings.password, 'cloud-password');
+	assert.equal(settings.localToken, undefined);
+	assert.equal(app.getAccountSessionsForSettings().length, 3);
+	assert.equal(app.getAccountSessionDetails(firstLocal.settingsId).localToken, 'first-token');
+	assert.deepEqual(plain(app.getCandidateCredentialsForLocalRouting('', pin)), [
+		{ username: '', password: '', region: 'europe', localToken: 'first-token' },
+	]);
+	assert.deepEqual(plain(app.getCandidateCredentialsForLocalRouting('', otherPin)), [
+		{ username: '', password: '', region: 'europe', localToken: 'second-token' },
+	]);
+	assert.deepEqual(plain(app.getCandidateCredentialsForLocalRouting('', '1111-2222-3333')), []);
+	assert.equal('localToken' in app.getAccountSessionsForSettings()[1], false);
+	await assert.rejects(app.saveAccountSession({ connectionType: 'local', bridgePin: pin, localToken: 'another' }), /already exists/);
+	await assert.rejects(app.saveAccountSession({ connectionType: 'local', bridgePin: 'invalid', localToken: 'token' }), /bridge PIN/);
+	await assert.rejects(app.saveAccountSession({ connectionType: 'local', bridgePin: pin }), /local token/);
+});
+
+test('editing validates before replacing a local token; deletion only clears that bridge', async () =>
+{
+	const otherPin = '9876-5432-1098';
+	const { app, settings } = createApp({ localConnections: { [pin]: 'old-token', [otherPin]: 'other-token' } });
+	app.localBearersByPin = { [pin]: 'old-token', [otherPin]: 'other-token' };
+	const localClient = { localToken: 'old-token', authenticated: true };
+	app.tahomaLocalsByPin = { [pin]: localClient };
+	app.localAuthenticatedBridgePin = pin;
+	app.localBearer = 'old-token';
+	app.startSync = async () => {};
+	app.stopSync = async () => {};
+	app.validateLocalConnection = async () => { throw new Error('Rejected token'); };
+	await assert.rejects(app.saveAccountSession({ connectionType: 'local', originalUsername: `__local_token__:${pin}`, bridgePin: pin, localToken: 'bad' }), /Rejected token/);
+	assert.equal(settings.localConnections[pin], 'old-token');
+	assert.equal(localClient.authenticated, true);
+	app.validateLocalConnection = async () => true;
+	const updated = await app.saveAccountSession({ connectionType: 'local', originalUsername: `__local_token__:${pin}`, bridgePin: pin, localToken: 'new-token' });
+	assert.equal(updated.validated, true);
+	assert.equal(settings.localConnections[pin], 'new-token');
+	assert.equal(localClient.authenticated, false);
+	assert.equal(app.localBearersByPin[otherPin], 'other-token');
+	assert.equal((await app.deleteAccountSession(updated.settingsId)).removed, true);
+	assert.deepEqual(plain(settings.localConnections), { [otherPin]: 'other-token' });
+	assert.equal((await app.deleteAccountSession(updated.settingsId)).notFound, true);
+});
+
+test('editing a legacy local-only connection converts it to a PIN-scoped connection', async () =>
+{
+	const { app, settings } = createApp({ localToken: 'old-token', localTokenPin: pin });
+	app.validateLocalConnection = async () => true;
+	app.startSync = async () => {};
+	const saved = await app.saveAccountSession({ connectionType: 'local', originalUsername: '__local_token__', bridgePin: pin, localToken: 'old-token' });
+	assert.equal(saved.settingsId, `__local_token__:${pin}`);
+	assert.equal(settings.localToken, undefined);
+	assert.equal(settings.localTokenPin, undefined);
+	assert.equal(settings.localConnections[pin], 'old-token');
+	assert.equal(app.getAccountSessionsForSettings().length, 1);
+});
+
+test('replacing a legacy token invalidates its old local session during conversion', async () =>
+{
+	const { app, settings } = createApp({ localToken: 'old-token', localTokenPin: pin, localBearer: 'old-token' });
+	const client = { authenticated: true, localToken: 'old-token' };
+	app.localBearer = 'old-token';
+	app.localAuthenticatedBridgePin = pin;
+	app.localBearersByPin = { [pin]: 'old-token' };
+	app.tahomaLocal = client;
+	app.tahomaLocalsByPin = { [pin]: client };
+	app.validateLocalConnection = async () => true;
+	app.startSync = async () => {};
+	await app.saveAccountSession({ connectionType: 'local', originalUsername: '__local_token__', bridgePin: pin, localToken: 'replacement' });
+	assert.equal(client.authenticated, false);
+	assert.equal(settings.localBearer, undefined);
+	assert.equal(settings.localConnections[pin], 'replacement');
+});
+
 test('settings list and edit an existing token-only connection without exposing it in the list', async () =>
 {
 	const { app, settings } = createApp({ localToken: 'local-token', region: 'usa' });
@@ -142,7 +226,9 @@ test('settings dropdown displays and opens a token-only connection', () =>
 		set innerHTML(value) { options.length = 0; this.value = ''; },
 		appendChild(option) { options.push(option); if (!this.value) this.value = option.value; },
 	};
-	const element = () => ({ value: '', disabled: false, classList: { add() {}, remove() {} }, style: {} });
+	const element = () => ({ value: '', disabled: false, classList: { add() {}, remove() {}, toggle() {} }, style: {} });
+	let savedPayload;
+	let pendingAlert;
 	const context = {
 		accountSelectEl: select,
 		noAccountsHintEl: element(),
@@ -151,26 +237,37 @@ test('settings dropdown displays and opens a token-only connection', () =>
 		deleteAccountButton: element(),
 		accountModalResponseEl: element(),
 		accountModalTitleEl: element(),
+		accountConnectionTypeEl: element(),
+		accountBridgePinEl: element(),
 		accountPasswordEl: element(),
 		accountUsernameEl: element(),
 		accountLocalTokenEl: element(),
 		accountRegionEl: element(),
 		accountSetPrimaryEl: element(),
 		accountModalEl: element(),
-		document: { createElement: () => ({}) },
+		document: { createElement: () => ({}), getElementById: () => element(), querySelectorAll: () => [] },
 		tr: (key, fallback) => fallback,
-		Homey: { api: (method, endpoint, body, callback) =>
-		{
-			if (endpoint === '/ListAccountSessions/')
+		__: (key) => key,
+		Homey: {
+			api: (method, endpoint, body, callback) =>
 			{
-				callback(null, [{ settingsId: '__local_token__', username: '', isLocalOnly: true }]);
-			}
-			else if (endpoint === '/GetAccountSession/')
-			{
-				assert.equal(body.username, '__local_token__');
-				callback(null, { isLocalOnly: true, localToken: 'local-token', region: 'europe' });
-			}
-		} },
+				if (endpoint === '/ListAccountSessions/')
+				{
+					callback(null, [{ settingsId: '__local_token__', username: '', isLocalOnly: true }]);
+				}
+				else if (endpoint === '/GetAccountSession/')
+				{
+					assert.equal(body.username, '__local_token__');
+					callback(null, { isLocalOnly: true, localToken: 'local-token', region: 'europe' });
+				}
+				else if (endpoint === '/SaveAccountSession/')
+				{
+					savedPayload = plain(body);
+					callback(null, { isLocalOnly: true, settingsId: `__local_token__:${pin}`, validated: false });
+				}
+			},
+			alert: (message) => { pendingAlert = message; },
+		},
 	};
 	vm.runInNewContext(`${html.slice(start, end)}\nloadAccountSessions(); openAccountModal('edit', accountSelectEl.value);`, context);
 	assert.equal(options[0].textContent, 'Local token connection');
@@ -179,6 +276,12 @@ test('settings dropdown displays and opens a token-only connection', () =>
 	assert.equal(context.accountUsernameEl.disabled, true);
 	assert.equal(context.accountPasswordEl.disabled, true);
 	assert.equal(context.accountSetPrimaryEl.disabled, true);
+	assert.equal(context.accountConnectionTypeEl.value, 'local');
+	assert.equal(context.accountConnectionTypeEl.disabled, true);
+
+	vm.runInNewContext("openAccountModal('add', ''); accountConnectionTypeEl.value = 'local'; accountBridgePinEl.value = '1234-5678-9012'; accountLocalTokenEl.value = 'new-token'; saveAccount();", context);
+	assert.deepEqual(savedPayload, { connectionType: 'local', originalUsername: '', bridgePin: pin, localToken: 'new-token' });
+	assert.match(pendingAlert, /checked when this bridge becomes available/);
 });
 
 test('legacy migration is idempotent and list endpoints never expose saved secrets', () =>

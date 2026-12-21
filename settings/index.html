@@ -360,6 +360,10 @@
 			display: flex;
 			flex-direction: column;
 			gap: 4px;
+		}
+
+		#accountModal .field.row.is-hidden {
+			display: none;
 			margin: 0 0 6px 0 !important;
 		}
 
@@ -654,11 +658,22 @@
 			</div>
 			<div class="driver-support-modal-content">
 				<p id="accountModalResponse"></p>
-				<div class="field row">
+				<div class="field row" id="accountConnectionTypeField">
+					<label class="homey-form-label" for="accountConnectionType" id="accountConnectionTypeLabel"></label>
+					<select class="homey-form-select" id="accountConnectionType" title="Connection type">
+						<option value="cloud" id="accountConnectionCloudOption"></option>
+						<option value="local" id="accountConnectionLocalOption"></option>
+					</select>
+				</div>
+				<div class="field row is-hidden" id="accountBridgePinField">
+					<label class="homey-form-label" for="accountBridgePin" id="accountBridgePinLabel"></label>
+					<input class="homey-form-input" id="accountBridgePin" type="text" value="" title="Bridge PIN" />
+				</div>
+				<div class="field row" id="accountUsernameField">
 					<label class="homey-form-label" for="accountUsername" data-i18n="settings.username"></label>
 					<input class="homey-form-input" id="accountUsername" type="text" value="" title="Username" />
 				</div>
-				<div class="field row">
+				<div class="field row" id="accountPasswordField">
 					<label class="homey-form-label" for="accountPassword" data-i18n="settings.password"></label>
 					<input class="homey-form-input" id="accountPassword" type="password" value="" title="Password" />
 					<label class="homey-form-checkbox">
@@ -667,11 +682,11 @@
 						<span class="homey-form-checkbox-text"><span data-i18n="settings.show_password"></span></span>
 					</label>
 				</div>
-				<div class="field row">
+				<div class="field row" id="accountLocalTokenField">
 					<label class="homey-form-label" for="accountLocalToken" data-i18n="settings.localToken"></label>
 					<input class="homey-form-input" id="accountLocalToken" type="text" value="" title="Local token" />
 				</div>
-				<div class="field row">
+				<div class="field row" id="accountRegionField">
 					<label class="homey-form-label" for="accountRegion" data-i18n="settings.region"></label>
 					<select class="homey-form-select" id="accountRegion" title="Region">
 						<option value="europe" data-i18n="settings.europe"></option>
@@ -679,7 +694,7 @@
 						<option value="oceana" data-i18n="settings.oceana"></option>
 					</select>
 				</div>
-				<div class="field row">
+				<div class="field row" id="accountSetPrimaryField">
 					<label class="homey-form-checkbox">
 						<input class="homey-form-checkbox-input" id="accountSetPrimary" type="checkbox" value="setPrimary" title="Set as primary account" />
 						<span class="homey-form-checkbox-checkmark"></span>
@@ -712,6 +727,12 @@
 		var accountModalTitleEl = document.getElementById('accountModalTitle');
 		var accountModalCloseEl = document.getElementById('accountModalClose');
 		var accountModalResponseEl = document.getElementById('accountModalResponse');
+		var accountConnectionTypeEl = document.getElementById('accountConnectionType');
+		var accountConnectionTypeLabelEl = document.getElementById('accountConnectionTypeLabel');
+		var accountConnectionCloudOptionEl = document.getElementById('accountConnectionCloudOption');
+		var accountConnectionLocalOptionEl = document.getElementById('accountConnectionLocalOption');
+		var accountBridgePinEl = document.getElementById('accountBridgePin');
+		var accountBridgePinLabelEl = document.getElementById('accountBridgePinLabel');
 		var accountUsernameEl = document.getElementById('accountUsername');
 		var accountPasswordEl = document.getElementById('accountPassword');
 		var accountShowPasswordEl = document.getElementById('accountShowPassword');
@@ -893,6 +914,10 @@
 					var option = document.createElement('option');
 					option.value = account.settingsId || account.username;
 					var label = account.isLocalOnly ? tr('settings.local_only_account', 'Local token connection') : account.username;
+					if (account.isLocalOnly && account.bridgePin)
+					{
+						label += ' (' + tr('settings.account_bridge_pin', 'Bridge PIN: {pin}').replace('{pin}', account.bridgePin) + ')';
+					}
 					option.textContent = account.isPrimary ? `${label} (${tr('settings.primary_account', 'Primary')})` : label;
 					accountSelectEl.appendChild(option);
 				});
@@ -920,10 +945,25 @@
 			}
 		}
 
+		function updateAccountConnectionFields()
+		{
+			var isLocalOnly = accountConnectionTypeEl.value === 'local';
+			document.getElementById('accountBridgePinField').classList.toggle('is-hidden', !isLocalOnly);
+			document.getElementById('accountUsernameField').classList.toggle('is-hidden', isLocalOnly);
+			document.getElementById('accountPasswordField').classList.toggle('is-hidden', isLocalOnly);
+			document.getElementById('accountRegionField').classList.toggle('is-hidden', isLocalOnly);
+			document.getElementById('accountSetPrimaryField').classList.toggle('is-hidden', isLocalOnly);
+		}
+
 		function openAccountModal(mode, username)
 		{
 			accountModalMode = mode;
 			accountModalOriginalUsername = (mode === 'edit') ? username : '';
+			var selectedAccount = lastAccountsList.find(function(account) { return (account.settingsId || account.username) === username; });
+			var isLocalOnlyEntry = !!(selectedAccount && selectedAccount.isLocalOnly);
+			accountConnectionTypeEl.value = isLocalOnlyEntry ? 'local' : 'cloud';
+			accountConnectionTypeEl.disabled = (mode === 'edit');
+			updateAccountConnectionFields();
 			accountModalResponseEl.textContent = '';
 			accountModalResponseEl.style.color = '';
 			accountModalTitleEl.textContent = (mode === 'edit')
@@ -940,19 +980,27 @@
 						return Homey.alert(err);
 					}
 
+					var isLocalOnly = !!details.isLocalOnly || isLocalOnlyEntry;
+					accountConnectionTypeEl.value = isLocalOnly ? 'local' : 'cloud';
+					updateAccountConnectionFields();
+					accountBridgePinEl.value = details.bridgePin || (selectedAccount && selectedAccount.bridgePin) || '';
 					accountUsernameEl.value = details.username || '';
 					accountPasswordEl.value = details.password || '';
-					accountUsernameEl.disabled = !!details.isLocalOnly;
-					accountPasswordEl.disabled = !!details.isLocalOnly;
+					accountUsernameEl.disabled = isLocalOnly;
+					accountPasswordEl.disabled = isLocalOnly;
 					accountLocalTokenEl.value = details.localToken || '';
 					accountRegionEl.value = details.region || 'europe';
 					accountSetPrimaryEl.checked = !!details.isPrimary;
-					accountSetPrimaryEl.disabled = !!details.isPrimary || !!details.isLocalOnly;
+					accountSetPrimaryEl.disabled = !!details.isPrimary || isLocalOnly;
 					accountModalEl.classList.remove('is-hidden');
 				});
 			}
 			else
 			{
+				accountConnectionTypeEl.value = 'cloud';
+				accountConnectionTypeEl.disabled = false;
+				updateAccountConnectionFields();
+				accountBridgePinEl.value = '';
 				accountUsernameEl.value = '';
 				accountPasswordEl.value = '';
 				accountUsernameEl.disabled = false;
@@ -972,23 +1020,40 @@
 
 		function saveAccount()
 		{
-			var payload = {
-				originalUsername: accountModalOriginalUsername,
-				username: accountUsernameEl.value.trim(),
-				password: accountPasswordEl.value,
-				region: accountRegionEl.value,
-				localToken: accountLocalTokenEl.value.trim(),
-				setPrimary: accountSetPrimaryEl.checked,
-			};
-
-			var hasUsername = !!payload.username;
-			var hasPassword = !!payload.password;
-			var hasLocalToken = !!payload.localToken;
-			if ((hasUsername !== hasPassword) || (!hasLocalToken && (!hasUsername || !hasPassword)))
+			var isLocalOnly = accountConnectionTypeEl.value === 'local';
+			var payload;
+			if (isLocalOnly)
 			{
-				accountModalResponseEl.style.color = 'red';
-				accountModalResponseEl.textContent = tr('settings.login_failure', 'Login failed');
-				return;
+				payload = {
+					connectionType: 'local',
+					originalUsername: accountModalOriginalUsername || '',
+					bridgePin: accountBridgePinEl.value.trim(),
+					localToken: accountLocalTokenEl.value.trim(),
+				};
+				if (!payload.bridgePin || !payload.localToken)
+				{
+					accountModalResponseEl.style.color = 'red';
+					accountModalResponseEl.textContent = tr('settings.local_account_fields_required', 'Enter both the bridge PIN and local token.');
+					return;
+				}
+			}
+			else
+			{
+				payload = {
+					originalUsername: accountModalOriginalUsername,
+					username: accountUsernameEl.value.trim(),
+					password: accountPasswordEl.value,
+					region: accountRegionEl.value,
+					localToken: accountLocalTokenEl.value.trim(),
+					setPrimary: accountSetPrimaryEl.checked,
+				};
+
+				if (!payload.username || !payload.password)
+				{
+					accountModalResponseEl.style.color = 'red';
+					accountModalResponseEl.textContent = tr('settings.login_failure', 'Login failed');
+					return;
+				}
 			}
 
 			Object.values(document.querySelectorAll('*')).forEach(element => element.style.cursor = "wait");
@@ -1006,7 +1071,11 @@
 				}
 
 				closeAccountModal();
-				loadAccountSessions(result && result.isLocalOnly ? '__local_token__' : payload.username);
+				if (result && result.isLocalOnly && result.validated === false)
+				{
+					Homey.alert(tr('settings.local_token_pending_validation', 'The local token will be checked when this bridge becomes available.'));
+				}
+				loadAccountSessions(result && result.settingsId ? result.settingsId : (result && result.isLocalOnly ? '__local_token__' : payload.username));
 			});
 		}
 
@@ -1059,6 +1128,10 @@
 
 		function onHomeyReady(Homey)
 		{
+			accountConnectionTypeLabelEl.textContent = tr('settings.account_connection_type', 'Connection type');
+			accountConnectionCloudOptionEl.textContent = tr('settings.cloud_account', 'Cloud account');
+			accountConnectionLocalOptionEl.textContent = tr('settings.local_only_option', 'Local-only');
+			accountBridgePinLabelEl.textContent = tr('settings.bridge_pin', 'Bridge PIN');
 			driverSupportTabLabel.textContent = tr('settings.driver_support_tab', 'Driver Support');
 			simulationTabLabel.textContent = tr('settings.simulation_data_tab', 'Simulation Data');
 			simulatorDebugTitle.textContent = tr('settings.simulator_debug_only', 'For debug use only');
@@ -1220,6 +1293,8 @@
 			{
 				accountPasswordEl.type = (accountPasswordEl.type === 'password') ? 'text' : 'password';
 			});
+
+			accountConnectionTypeEl.addEventListener('change', updateAccountConnectionFields);
 
 			accountSaveButton.addEventListener('click', function()
 			{

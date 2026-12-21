@@ -37,6 +37,74 @@ supportedDevices: [{ deviceURL: url }],
 	assert.equal(localCalls, 1);
 });
 
+test('commands route to the PIN-scoped local connection for each bridge without cloud login', async () =>
+{
+	const otherPin = '9876-5432-1098';
+	const otherUrl = `io://${otherPin}/1`;
+	const { app } = createApp({ localConnections: { '1234-5678-9012': 'first-token', [otherPin]: 'second-token' } });
+	app.homeyIP = '192.0.2.1';
+	app.localBridges = [{ pin: '1234-5678-9012' }, { pin: otherPin }];
+	app.tahomaLocal = { authenticated: false };
+	const calls = [];
+	const clients = {
+		'1234-5678-9012': { authenticated: false, supportedDevices: [{ deviceURL: url }] },
+		[otherPin]: { authenticated: false, supportedDevices: [{ deviceURL: otherUrl }] },
+	};
+	for (const [pin, client] of Object.entries(clients))
+	{
+		client.executeDeviceAction = async () => { calls.push(pin); return { execId: pin }; };
+	}
+	app.getLocalClientForBridge = (bridge) => clients[bridge.pin];
+	app.doLocalLoginForClient = async (client, username, password, region, token, bridge) =>
+	{
+		assert.equal(token, bridge.pin === otherPin ? 'second-token' : 'first-token');
+		client.authenticated = true;
+		return true;
+	};
+	app.initSync = async () => { throw new Error('Cloud must not be used'); };
+	assert.equal((await app.executeDeviceAction('Blind', otherUrl, action, false)).local, true);
+	assert.equal((await app.executeDeviceAction('Blind', url, action, false)).local, true);
+	assert.deepEqual(calls, [otherPin, '1234-5678-9012']);
+});
+
+test('local device detection includes authenticated non-primary bridges', () =>
+{
+	const { app } = createApp();
+	app.tahomaLocal = { authenticated: true, supportedDevices: [] };
+	app.tahomaLocalsByPin = {
+		'1234-5678-9012': { authenticated: true, supportedDevices: [{ deviceURL: `${url}#1` }] },
+	};
+	assert.equal(app.isLocalDevice(`${url}#1`), true);
+	assert.equal(app.isLocalDevice(url, true), true);
+	app.tahomaLocalsByPin['1234-5678-9012'].authenticated = false;
+	assert.equal(app.isLocalDevice(url, true), false);
+});
+
+test('local-only device discovery does not authenticate cloud accounts or generate cloud tokens', async () =>
+{
+	const secondPin = '9876-5432-1098';
+	const { app } = createApp({
+		username: 'cloud@example.test',
+		password: 'cloud-password',
+		accountSessions: [{ username: 'cloud@example.test', password: 'cloud-password', bridgePins: [secondPin] }],
+		localConnections: { '1234-5678-9012': 'first-token' },
+	});
+	app.localBridges = [{ pin: '1234-5678-9012' }, { pin: secondPin }];
+	app.tahomaLocal = { authenticated: false };
+	const client = { authenticated: false, getDeviceData: async () => [{ deviceURL: url }] };
+	app.getLocalClientForBridge = () => client;
+	app.doLocalLoginForClient = async (target, username, password, region, token) =>
+	{
+		assert.equal(token, 'first-token');
+		target.authenticated = true;
+		return true;
+	};
+	app.initSync = async () => { throw new Error('Cloud must not be used'); };
+	const devices = await app.getDeviceData(true);
+	assert.equal(devices.length, 1);
+	assert.equal(devices[0].deviceURL, url);
+});
+
 test('failed local transport falls back to the cloud and marks the result correctly', async () =>
 {
 	const { app, logs } = create();

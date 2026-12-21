@@ -321,6 +321,45 @@ test('local-token-only credentials are candidates for the matching bridge', () =
 	assert.deepEqual(plain(app.getCandidateCredentialsForLocalRouting('', '9876-5432-1098')), []);
 });
 
+test('PIN-scoped connection validation uses the specified local bridge without cloud credentials', async () =>
+{
+	const context = createApp();
+	let accepted = true;
+	let issue = { message: 'HTTP 401' };
+	let received;
+	let destroyed = 0;
+	const App = load('app.js', {
+		'./lib/Tahoma': class
+		{
+			constructor()
+			{
+				this.local_httpsAgent = { destroy: () => { destroyed++; } };
+			}
+
+			async getLocalAuthCode(...args)
+			{
+				received = args;
+				if (!accepted) this.lastLocalTokenError = issue;
+				return accepted ? 'token' : null;
+			}
+		},
+	});
+	const app = new App();
+	app.homey = context.homey;
+	app.localBridges = [{ pin, port: 8443 }];
+	assert.equal(await app.validateLocalConnection('9876-5432-1098', 'token'), false);
+	assert.equal(await app.validateLocalConnection(pin, 'token'), true);
+	assert.equal(received[0], '');
+	assert.equal(received[1], '');
+	assert.equal(received[3], pin);
+	assert.deepEqual(plain(received[7]), { token: 'token' });
+	accepted = false;
+	await assert.rejects(app.validateLocalConnection(pin, 'bad'), /HTTP 401/);
+	issue = { code: 'ECONNREFUSED', message: 'Connection refused' };
+	assert.equal(await app.validateLocalConnection(pin, 'token'), false);
+	assert.equal(destroyed, 3);
+});
+
 test('a rejected local account is cooled down without generating more tokens', async () =>
 {
 	const { app } = createApp();

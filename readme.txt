@@ -9,7 +9,7 @@ Enable Information Log in the app settings to record successful scenario fetches
 Written to fully comply with Somfy's latest guidelines, so you can use the app with peace of mind.
 The app requires one of the Somfy gateways, TaHoma, Connexoon, Switch or Connectivity kit.
 
-For a local-only connection, save a Developer Mode local API token in the app settings; the Somfy username and password can be left blank. It will appear as "Local token connection" in the account list, where it can be edited or deleted. The Homey must have local network access to a supported gateway. Cloud features such as scenarios still require a Somfy account login.
+For a local-only connection, add a Local-only connection in the app settings and enter the gateway PIN and its Developer Mode local API token. Local connections can be used alongside cloud accounts; add a separate connection for each gateway. If the gateway has not yet been discovered, the connection is saved and checked when it becomes available. The Homey must have local network access to a supported gateway. Cloud features such as scenarios still require a Somfy account login.
 To obtain a token, enable Developer Mode in the TaHoma app and create a token there. Alternatively, on a Homey signed in to the Somfy cloud account, use Generate local token in the Local Tokens settings. This creates a separate token for the discovered gateway. Copy it when displayed and keep it secure; token UUIDs in the list are not authentication tokens and existing token values cannot be displayed again.
 When adding a device without a saved account, choose either Somfy username and password or Local token on the sign-in page. A successfully used local token is saved for future connections.
 

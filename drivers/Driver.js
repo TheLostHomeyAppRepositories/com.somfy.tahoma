@@ -51,6 +51,7 @@ class Driver extends Homey.Driver
 		let password = '';
 		let region = this.homey.settings.get('region');
 		let selectedExistingSession = false;
+		let selectedLocalPin = '';
 		let localTokenLoginAttempted = false;
 		let localTokenAuthenticated = false;
 		const originalPrimaryUsername = this.homey.settings.get('username');
@@ -119,6 +120,22 @@ class Driver extends Homey.Driver
 		session.setHandler('session_select', async (data) =>
 		{
 			const email = data && data.username ? data.username : '';
+			const localMatch = /^Local bridge: (\d{4}-\d{4}-\d{4})$/.exec(email);
+			if (localMatch)
+			{
+				const pin = localMatch[1];
+				const connections = this.homey.app.getLocalConnections();
+				if (!connections[pin])
+				{
+					return { found: false };
+				}
+				selectedLocalPin = pin;
+				username = '';
+				password = '';
+				selectedExistingSession = false;
+				localTokenAuthenticated = false;
+				return { found: true, username: email };
+			}
 			if (!email || (typeof this.homey.app.getSessionByEmail !== 'function'))
 			{
 				return { found: false };
@@ -133,6 +150,7 @@ class Driver extends Homey.Driver
 			username = existing.username;
 			password = existing.password || '';
 			region = existing.region || region;
+			selectedLocalPin = '';
 			selectedExistingSession = true;
 			localTokenAuthenticated = false;
 
@@ -147,6 +165,11 @@ class Driver extends Homey.Driver
 		{
 			const email = data && data.username ? data.username : '';
 			const force = !!(data && data.force);
+			const localMatch = /^Local bridge: (\d{4}-\d{4}-\d{4})$/.exec(email);
+			if (localMatch)
+			{
+				return this.homey.app.deleteAccountSession(`__local_token__:${localMatch[1]}`, force);
+			}
 
 			if (!email || (typeof this.homey.app.removeAccountSession !== 'function'))
 			{
@@ -203,12 +226,30 @@ class Driver extends Homey.Driver
 				return true;
 			}
 
+			if (selectedLocalPin && data && data.username === `Local bridge: ${selectedLocalPin}`)
+			{
+				localTokenAuthenticated = await this.homey.app.connectSavedLocalConnection(selectedLocalPin);
+				if (!localTokenAuthenticated)
+				{
+					throw new Error('Unable to authenticate with the selected local bridge');
+				}
+				return true;
+			}
+
 			const requestedUsername = data && data.username ? data.username : username;
 			const requestedPassword = data && data.password ? data.password : '';
 			const requestedRegion = data && data.region ? data.region : region;
 
 			if (!requestedUsername && !requestedPassword && (!data || data.loginMethod !== 'credentials'))
 			{
+				if (typeof this.homey.app.connectSavedLocalConnection === 'function')
+				{
+					localTokenAuthenticated = await this.homey.app.connectSavedLocalConnection();
+					if (localTokenAuthenticated)
+					{
+						return true;
+					}
+				}
 				const localToken = this.homey.settings.get('localToken');
 				if (!localToken)
 				{
@@ -300,7 +341,7 @@ class Driver extends Homey.Driver
 					throw new Error(this.homey.__('errors.on_pair_login_failure'));
 				}
 			}
-			return this.onReceiveSetupData();
+			return this.onReceiveSetupData(localTokenAuthenticated);
 		});
 	}
 
@@ -357,11 +398,11 @@ class Driver extends Homey.Driver
 		});
 	}
 
-	async onReceiveSetupData()
+	async onReceiveSetupData(localOnly = false)
 	{
 		try
 		{
-			let devices = await this.homey.app.getDeviceData();
+			let devices = await this.homey.app.getDeviceData(localOnly);
 			if (devices && devices.devices && devices.devices.cloud)
 			{
 				const cloudDevices = ((devices.devices.cloud ? (devices.devices.cloud.devices ? devices.devices.cloud.devices : devices.devices.cloud) : null));
@@ -386,7 +427,7 @@ class Driver extends Homey.Driver
 			if (devices)
 			{
 				this.log('setup resolve');
-				const currentSessionUsername = this.homey.settings.get('username');
+				const currentSessionUsername = localOnly ? '' : this.homey.settings.get('username');
 				const normalizedSessionUsername = (this.homey.app && (typeof this.homey.app.normalizeSessionEmail === 'function'))
 					? this.homey.app.normalizeSessionEmail(currentSessionUsername)
 					: currentSessionUsername;

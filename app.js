@@ -20,6 +20,8 @@ const Tahoma = require('./lib/Tahoma');
 const LOCAL_INTERVAL = 3;
 const CLOUD_INTERVAL = 30;
 const LOCAL_TOKEN_SETTINGS_ID = '__local_token__';
+const LOCAL_CONNECTION_SETTINGS_PREFIX = `${LOCAL_TOKEN_SETTINGS_ID}:`;
+const LOCAL_PAIRING_PREFIX = 'Local bridge: ';
 class myApp extends Homey.App
 {
 
@@ -375,9 +377,14 @@ class myApp extends Homey.App
 		{
 			try
 			{
-				if (await this.doLocalLogin(candidate.username, candidate.password, candidate.region, candidate.localToken || null))
+				const savedLocal = this.getLocalConnections()[this.normalizeBridgePin(this.localBridgeInfo.pin)];
+				const isSavedLocal = !candidate.username && savedLocal && candidate.localToken === savedLocal;
+				const connected = isSavedLocal
+					? await this.doLocalLoginForClient(this.getLocalClientForBridge(this.localBridgeInfo), '', '', candidate.region, candidate.localToken, this.localBridgeInfo, false)
+					: await this.doLocalLogin(candidate.username, candidate.password, candidate.region, candidate.localToken || null);
+				if (connected)
 				{
-					this.localOnly = true;
+					this.localOnly = this.getCloudPollingSessions().length === 0;
 
 					// Start sync in 5 seconds
 					this.syncTimerId = this.homey.setTimeout(() => this.startSync(), 5000);
@@ -4189,6 +4196,14 @@ class myApp extends Homey.App
 			this.logInformation(`${label}: Send command ${deviceURL}`, `command: ${this.varToString(action)}`);
 		}
 
+		const bridgePin = this.getBridgePinFromDeviceURL(deviceURL);
+		if (!forceCloud && bridgePin && this.getLocalConnections()[bridgePin]
+			&& !(this.tahomaLocal && this.tahomaLocal.authenticated && Array.isArray(this.tahomaLocal.supportedDevices)
+				&& this.tahomaLocal.supportedDevices.some((device) => device.deviceURL === deviceURL)))
+		{
+			await this.ensureLocalConnectionForDevice(deviceURL, this.getDeviceSessionUsername(deviceURL));
+		}
+
 		if (!forceCloud && this.tahomaLocal && this.tahomaLocal.authenticated && this.tahomaLocal.supportedDevices)
 		{
 			if (this.tahomaLocal.supportedDevices.findIndex((element) => element.deviceURL === deviceURL) >= 0)
@@ -4625,7 +4640,7 @@ class myApp extends Homey.App
 		return null;
 	}
 
-	async getDeviceData()
+	async getDeviceData(localOnly = false)
 	{
 		let data = null;
 		if (this.tahomaLocal)
@@ -4635,7 +4650,8 @@ class myApp extends Homey.App
 
 			for (const bridge of bridges)
 			{
-				const bridgeCandidates = this.getCandidateCredentialsForLocalRouting('', bridge ? bridge.pin : '');
+				const candidates = this.getCandidateCredentialsForLocalRouting('', bridge ? bridge.pin : '');
+				const bridgeCandidates = localOnly ? candidates.filter((candidate) => !!candidate.localToken) : candidates;
 				for (const candidate of bridgeCandidates)
 				{
 					try
@@ -4686,13 +4702,13 @@ class myApp extends Homey.App
 				data = await this.tahomaLocal.getDeviceData();
 			}
 		}
-		if (!this.tahomaCloud.authenticated)
+		if (!localOnly && !this.tahomaCloud.authenticated)
 		{
 			// Try to login to the cloud first
 			await this.initSync();
 		}
 
-		if (this.tahomaCloud.authenticated)
+		if (!localOnly && this.tahomaCloud.authenticated)
 		{
 			// Get the cloud data, as it will support devices not available in the local connection
 			const cloudData = await this.tahomaCloud.getDeviceData();
@@ -5042,6 +5058,80 @@ class myApp extends Homey.App
 		return '';
 	}
 
+	getLocalConnections()
+	{
+		const connections = this.homey.settings.get('localConnections');
+		if (!connections || typeof connections !== 'object' || Array.isArray(connections))
+		{
+			return {};
+		}
+		return connections;
+	}
+
+	async validateLocalConnection(bridgePin, token)
+	{
+		const bridge = this.getBridgeByPin(bridgePin);
+		if (!bridge)
+		{
+			return false;
+		}
+
+		const client = new Tahoma(this.homey, true);
+		try
+		{
+			const bearer = await client.getLocalAuthCode('', '', 'europe', bridgePin, bridge.port, null, await this.homey.cloud.getHomeyId(), { token });
+			if (!bearer)
+			{
+				const issue = client.lastLocalTokenError;
+				if (issue && !issue.statusCode && ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH'].includes(issue.code))
+				{
+					this.logInformation('Local connection', `Bridge ${bridgePin} unavailable; token validation deferred (${issue.code})`);
+					return false;
+				}
+				throw new Error(`Unable to authenticate with the local bridge: ${issue && issue.message ? issue.message : 'Token rejected'}`);
+			}
+			return true;
+		}
+		finally
+		{
+			if (client.local_httpsAgent)
+			{
+				client.local_httpsAgent.destroy();
+			}
+		}
+	}
+
+	async connectSavedLocalConnection(preferredPin = '')
+	{
+		const connections = this.getLocalConnections();
+		for (const bridge of this.getDiscoveredLocalBridges())
+		{
+			const pin = this.normalizeBridgePin(bridge && bridge.pin);
+			if (preferredPin && pin !== preferredPin)
+			{
+				continue;
+			}
+			const token = connections[pin];
+			if (typeof token !== 'string' || !token.trim())
+			{
+				continue;
+			}
+			try
+			{
+				const client = this.getLocalClientForBridge(bridge);
+				if (await this.doLocalLoginForClient(client, '', '', 'europe', token, bridge, false))
+				{
+					return true;
+				}
+			}
+			catch (error)
+			{
+				this.logInformation('Local connection', error.message || error);
+			}
+		}
+		return false;
+	}
+
 	getCandidateCredentialsForLocalRouting(preferredSessionUsername = '', preferredBridgePin = '')
 	{
 		if (typeof this.ensureCredentialsFromSessions === 'function')
@@ -5077,6 +5167,11 @@ class myApp extends Homey.App
 		};
 
 		const normalizedPreferredBridgePin = this.normalizeBridgePin(preferredBridgePin || '');
+		const savedLocalToken = this.getLocalConnections()[normalizedPreferredBridgePin];
+		if (typeof savedLocalToken === 'string' && savedLocalToken.trim())
+		{
+			addCandidate('', '', 'europe', savedLocalToken);
+		}
 		const localTokenPin = this.normalizeBridgePin(this.homey.settings.get('localTokenPin') || '');
 		const sessions = this.getAccountSessions();
 		let bridgeScopedSessionUsernames = null;
@@ -5123,7 +5218,8 @@ class myApp extends Homey.App
 				}
 
 				return !!candidate.localToken
-					&& (!localTokenPin || (localTokenPin === normalizedPreferredBridgePin));
+					&& ((candidate.localToken === savedLocalToken)
+						|| (!localTokenPin || (localTokenPin === normalizedPreferredBridgePin)));
 			});
 			if (scopedCandidates.length === 0)
 			{
@@ -5415,18 +5511,23 @@ class myApp extends Homey.App
 
 	isLocalDevice(deviceURL, combineSubURLs)
 	{
-		if (this.tahomaLocal && this.tahomaLocal.authenticated && this.tahomaLocal.supportedDevices)
+		const clients = new Set([this.tahomaLocal, ...Object.values(this.tahomaLocalsByPin || {})]);
+		for (const client of clients)
 		{
+			if (!client || !client.authenticated || !Array.isArray(client.supportedDevices))
+			{
+				continue;
+			}
 			// Check if the local connection supports the device
 			if (combineSubURLs)
 			{
-				if (this.tahomaLocal.supportedDevices.some((element) => (element.deviceURL === deviceURL) || element.deviceURL.startsWith(`${deviceURL}#`)))
+				if (client.supportedDevices.some((element) => (element.deviceURL === deviceURL) || element.deviceURL.startsWith(`${deviceURL}#`)))
 				{
 					return true;
 				}
 			}
 			else
-				if (this.tahomaLocal.supportedDevices.findIndex((element) => element.deviceURL === deviceURL) >= 0)
+				if (client.supportedDevices.findIndex((element) => element.deviceURL === deviceURL) >= 0)
 				{
 					return true;
 				}
@@ -5550,11 +5651,19 @@ class myApp extends Homey.App
 	{
 		this.migrateLegacyCredentialsToSessions();
 
-		return this.getAccountSessions().map((session) => ({
+		const sessions = this.getAccountSessions().map((session) => ({
 			username: session.username,
 			region: session.region,
 			lastUsed: session.lastUsed,
 		}));
+		for (const [pin, token] of Object.entries(this.getLocalConnections()))
+		{
+			if (this.normalizeBridgePin(pin) && typeof token === 'string' && token.trim())
+			{
+				sessions.push({ username: `${LOCAL_PAIRING_PREFIX}${pin}`, isLocalOnly: true });
+			}
+		}
+		return sessions;
 	}
 
 	// Account list for the Settings page dropdown (no passwords).
@@ -5570,6 +5679,19 @@ class myApp extends Homey.App
 			isPrimary: (this.normalizeSessionEmail(session.username) === primaryUsername) && !!primaryUsername,
 			lastUsed: session.lastUsed,
 		}));
+		for (const [pin, token] of Object.entries(this.getLocalConnections()))
+		{
+			if (this.normalizeBridgePin(pin) && typeof token === 'string' && token.trim())
+			{
+				sessions.push({
+					settingsId: `${LOCAL_CONNECTION_SETTINGS_PREFIX}${pin}`,
+					bridgePin: pin,
+					hasLocalToken: true,
+					isPrimary: false,
+					isLocalOnly: true,
+				});
+			}
+		}
 		if (!primaryUsername && !this.homey.settings.get('password') && this.homey.settings.get('localToken'))
 		{
 			sessions.push({
@@ -5587,6 +5709,22 @@ class myApp extends Homey.App
 	// Full details (including password) for the Settings page edit/add popup.
 	getAccountSessionDetails(username)
 	{
+		if (typeof username === 'string' && username.startsWith(LOCAL_CONNECTION_SETTINGS_PREFIX))
+		{
+			const pin = this.normalizeBridgePin(username.substring(LOCAL_CONNECTION_SETTINGS_PREFIX.length));
+			const token = this.getLocalConnections()[pin];
+			if (!pin || typeof token !== 'string' || !token.trim())
+			{
+				throw new Error('Local token connection not found');
+			}
+			return {
+				settingsId: `${LOCAL_CONNECTION_SETTINGS_PREFIX}${pin}`,
+				bridgePin: pin,
+				localToken: token,
+				isPrimary: false,
+				isLocalOnly: true,
+			};
+		}
 		if (username === LOCAL_TOKEN_SETTINGS_ID)
 		{
 			const localAccount = this.getAccountSessionsForSettings().find((session) => session.settingsId === LOCAL_TOKEN_SETTINGS_ID);
@@ -5595,7 +5733,7 @@ class myApp extends Homey.App
 				throw new Error('Local token connection not found');
 			}
 			return {
-				username: '', password: '', region: localAccount.region, localToken: this.homey.settings.get('localToken'), isPrimary: false, isLocalOnly: true,
+				username: '', password: '', region: localAccount.region, localToken: this.homey.settings.get('localToken'), bridgePin: this.homey.settings.get('localTokenPin') || '', isPrimary: false, isLocalOnly: true,
 			};
 		}
 		const normalized = this.normalizeSessionEmail(username);
@@ -5622,11 +5760,65 @@ class myApp extends Homey.App
 	// single primary/active account (Settings' username/password) when explicitly requested,
 	// when it is editing the current primary, or when there is no primary configured yet.
 	async saveAccountSession({
-		originalUsername, username, password, region, localToken, setPrimary,
+		originalUsername, username, password, region, localToken, setPrimary, connectionType, bridgePin,
 	})
 	{
 		const normalized = this.normalizeSessionEmail(username);
 		const token = localToken ? `${localToken}`.trim() : '';
+		if (connectionType === 'local')
+		{
+			const pin = this.normalizeBridgePin(bridgePin);
+			if (!pin)
+			{
+				throw new Error('Enter a bridge PIN in the format 1234-5678-9012');
+			}
+			if (!token)
+			{
+				throw new Error('Enter a local token');
+			}
+			if (normalized || password)
+			{
+				throw new Error('Local connections do not use Somfy credentials');
+			}
+			const originalPin = originalUsername && originalUsername.startsWith(LOCAL_CONNECTION_SETTINGS_PREFIX)
+				? this.normalizeBridgePin(originalUsername.substring(LOCAL_CONNECTION_SETTINGS_PREFIX.length)) : '';
+			const connections = { ...this.getLocalConnections() };
+			if (originalUsername && originalUsername !== LOCAL_TOKEN_SETTINGS_ID && (!originalPin || !connections[originalPin]))
+			{
+				throw new Error('Local token connection not found');
+			}
+			if (connections[pin] && pin !== originalPin)
+			{
+				throw new Error('A local connection already exists for this bridge PIN');
+			}
+			if (originalUsername === LOCAL_TOKEN_SETTINGS_ID
+				&& !this.getAccountSessionsForSettings().some((session) => session.settingsId === LOCAL_TOKEN_SETTINGS_ID))
+			{
+				throw new Error('Local token connection not found');
+			}
+			const validated = await this.validateLocalConnection(pin, token);
+			const previousToken = originalPin ? connections[originalPin] : '';
+			if (originalPin && (originalPin !== pin || previousToken !== token))
+			{
+				this.clearLocalConnectionAuthentication(originalPin, previousToken);
+				delete connections[originalPin];
+			}
+			connections[pin] = token;
+			this.homey.settings.set('localConnections', connections);
+			if (originalUsername === LOCAL_TOKEN_SETTINGS_ID)
+			{
+				const legacyPin = this.normalizeBridgePin(this.homey.settings.get('localTokenPin') || this.localAuthenticatedBridgePin);
+				const legacyToken = this.homey.settings.get('localToken');
+				if (legacyPin !== pin || legacyToken !== token)
+				{
+					this.clearLocalConnectionAuthentication(legacyPin, legacyToken);
+				}
+				this.homey.settings.unset('localToken');
+				this.homey.settings.unset('localTokenPin');
+			}
+			await this.startSync();
+			return { settingsId: `${LOCAL_CONNECTION_SETTINGS_PREFIX}${pin}`, bridgePin: pin, isLocalOnly: true, validated };
+		}
 		if ((originalUsername === LOCAL_TOKEN_SETTINGS_ID) && (normalized || password))
 		{
 			throw new Error('Add a separate account to use Somfy credentials');
@@ -5722,10 +5914,60 @@ class myApp extends Homey.App
 		return this.getAccountSessionDetails(normalized);
 	}
 
+	clearLocalConnectionAuthentication(pin, token)
+	{
+		if (!pin || !token)
+		{
+			return;
+		}
+		if (this.localBearersByPin && this.localBearersByPin[pin] === token)
+		{
+			delete this.localBearersByPin[pin];
+			this.homey.settings.set('localBearersByPin', this.localBearersByPin);
+		}
+		const clients = new Set([
+			this.tahomaLocalsByPin && this.tahomaLocalsByPin[pin],
+			this.localAuthenticatedBridgePin === pin ? this.tahomaLocal : null,
+		]);
+		for (const client of clients)
+		{
+			if (client && client.localToken === token)
+			{
+				client.localToken = '';
+				client.authenticated = false;
+			}
+		}
+		if (this.localAuthenticatedBridgePin === pin && this.localBearer === token)
+		{
+			this.localBearer = null;
+			this.localAuthenticatedBridgePin = '';
+		}
+		if (this.normalizeBridgePin(this.homey.settings.get('localTokenPin')) === pin && this.homey.settings.get('localBearer') === token)
+		{
+			this.homey.settings.unset('localBearer');
+		}
+	}
+
 	// Deletes a saved account. If it was the primary/active account, promotes the most
 	// recently used remaining account to primary (if any are left).
 	async deleteAccountSession(username, force = false)
 	{
+		if (typeof username === 'string' && username.startsWith(LOCAL_CONNECTION_SETTINGS_PREFIX))
+		{
+			const pin = this.normalizeBridgePin(username.substring(LOCAL_CONNECTION_SETTINGS_PREFIX.length));
+			const connections = { ...this.getLocalConnections() };
+			const token = connections[pin];
+			if (!pin || typeof token !== 'string' || !token)
+			{
+				return { removed: false, notFound: true };
+			}
+			await this.stopSync('local');
+			this.clearLocalConnectionAuthentication(pin, token);
+			delete connections[pin];
+			this.homey.settings.set('localConnections', connections);
+			await this.startSync();
+			return { removed: true };
+		}
 		if (username === LOCAL_TOKEN_SETTINGS_ID)
 		{
 			const localAccount = this.getAccountSessionsForSettings().find((session) => session.settingsId === LOCAL_TOKEN_SETTINGS_ID);

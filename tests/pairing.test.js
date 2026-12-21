@@ -75,6 +75,38 @@ test('pairing automatically uses a saved local token when cloud credentials are 
 	assert.deepEqual(await handlers.list_devices(), []);
 });
 
+test('pairing selects a PIN-scoped local connection alongside a cloud account', async () =>
+{
+	const pin = '1234-5678-9012';
+	const { app, driver, session, handlers } = create({
+		username: 'cloud@example.test',
+		password: 'cloud-password',
+		localConnections: { [pin]: 'saved-token' },
+	});
+	app.connectSavedLocalConnection = async (requestedPin) =>
+	{
+		assert.equal(requestedPin, pin);
+		app.tahomaLocal = { authenticated: true };
+		return true;
+	};
+	app.newLogin_2 = async () => { throw new Error('Cloud login must not be required'); };
+	app.getDeviceData = async (localOnly) =>
+	{
+		assert.equal(localOnly, true);
+		return [{ deviceURL: `io://${pin}/1`, label: 'Blind', controllableName: 'io:Blind' }];
+	};
+	await driver.onPair(session);
+	const sessions = await handlers.sessions_list();
+	assert.ok(sessions.some((entry) => entry.username === `Local bridge: ${pin}`));
+	assert.equal((await handlers.session_select({ username: 'Local bridge: 9876-5432-1098' })).found, false);
+	assert.equal((await handlers.session_select({ username: `Local bridge: ${pin}` })).found, true);
+	assert.equal(await handlers.login({ username: `Local bridge: ${pin}` }), true);
+	const devices = await handlers.list_devices();
+	assert.equal(devices.length, 1);
+	assert.equal(devices[0].data.deviceURL, `io://${pin}/1`);
+	assert.equal(devices[0].settings, undefined);
+});
+
 test('first-time pairing accepts and persists a local token without cloud credentials', async () =>
 {
 	const { app, homey, settings, driver, session, handlers } = create({});

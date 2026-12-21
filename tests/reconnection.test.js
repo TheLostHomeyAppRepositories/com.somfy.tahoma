@@ -407,6 +407,72 @@ test('deleting a stale local token remains harmless but other bad requests are s
 	await assert.rejects(client.deleteWithReAuth('/other'), /HTTP 400/);
 });
 
+for (const [status, fromPro, seconds] of [
+	[401, true, 15 * 60],
+	[401, false, 24 * 60 * 60],
+	[403, true, 15 * 60],
+	[403, false, 15 * 60],
+	[429, true, 60 * 60],
+])
+{
+	test(`login HTTP ${status} uses the correct block for ${fromPro ? 'Homey Pro' : 'Homey Cloud'}`, async () =>
+	{
+		const { client, settings } = createClient();
+		client.authenticated = false;
+		const error = httpError(status, '3600');
+		client.httpHelper.post = async () => { throw error; };
+		const before = Date.now() / 1000;
+		await assert.rejects(client.login(client.username, client.password, 'europe', true, fromPro), (err) => err === error);
+		assert.ok(client.blockedUntil >= before + seconds);
+		assert.ok(client.blockedUntil <= Date.now() / 1000 + seconds);
+		assert.equal(settings.oAuthBlockedUntil, client.blockedUntil);
+	});
+}
+
+for (const [fromPro, seconds] of [[true, 15 * 60], [false, 24 * 60 * 60]])
+{
+	test(`reauthentication retains the ${fromPro ? 'Homey Pro' : 'Homey Cloud'} block duration`, async () =>
+	{
+		const { client } = createClient();
+		client.authenticated = false;
+		await client.login(client.username, client.password, 'europe', true, fromPro);
+		const error = httpError(401);
+		client.httpHelper.post = async () => { throw error; };
+		const before = Date.now() / 1000;
+		await assert.rejects(client.reauthenticate('test'), (err) => err === error);
+		assert.ok(client.blockedUntil >= before + seconds);
+		assert.ok(client.blockedUntil <= Date.now() / 1000 + seconds);
+	});
+}
+
+test('cross-setup logins retain the originating Homey type', async () =>
+{
+	for (const fromPro of [true, false])
+	{
+		const { client } = createClient();
+		client.authenticated = false;
+		await client.login(client.username, client.password, 'europe', true, fromPro);
+		client.setupOID = 'first';
+		client.getWithReAuth = async (uri) =>
+		{
+			if (uri === '/setup') return { oid: 'first' };
+			if (uri === '/enduser/setups') return [{ oid: 'first' }, { oid: 'second' }];
+			return [];
+		};
+		let scopedFromPro;
+		client.constructor = function ScopedClient()
+		{
+			this.login = async (username, password, region, oauth, pro) =>
+			{
+				scopedFromPro = pro;
+				throw new Error('Stop after capturing the login arguments');
+			};
+		};
+		await client.getSetupSnapshot();
+		assert.equal(scopedFromPro, fromPro);
+	}
+});
+
 test('login rate limits use seconds rather than string concatenation', async () =>
 {
 	const { client, settings } = createClient();
