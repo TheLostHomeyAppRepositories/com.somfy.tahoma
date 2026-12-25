@@ -5,8 +5,7 @@
 const Driver = require('../Driver');
 
 /**
- * Driver class for the temperature sensor with the io:TemperatureInCelciusIOSystemDeviceSensor, io:TemperatureIOSystemSensor,
- *  io:AtlanticPassAPCOutsideTemperatureSensor, io:AtlanticPassAPCZoneTemperatureSensor and ovp:SomfyPilotWireTemperatureSensorOVPComponent controllable name in TaHoma
+ * Driver class for TaHoma temperature sensors, including ogp:TemperatureSensor.
  * @extends {Driver}
  */
 class TemperatureSensorDriver extends Driver
@@ -25,6 +24,7 @@ class TemperatureSensorDriver extends Driver
 			'io:TemperatureSensor',
 			'io:TemperatureMeasurementSensor',
 			'zigbee:TemperatureSensorComponent',
+			'ogp:TemperatureSensor',
 		];
 
 		/** * TEMPERATURE TRIGGERS ** */

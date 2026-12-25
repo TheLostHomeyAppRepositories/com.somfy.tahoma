@@ -317,6 +317,15 @@ test('failed OAuth refresh is logged, rejects waiters, and permits a fresh login
 	const { client, logs } = createClient();
 	const tokenResponse = deferred();
 	const error = new Error('Temporary token service failure');
+	error.response = {
+		status: 400,
+		headers: { 'x-request-id': 'refresh-request-123' },
+		data: {
+			error: 'invalid_grant',
+			error_description: 'Refresh token rejected',
+			refresh_token: 'old-refresh',
+		},
+	};
 	client.httpHelper.post = () => tokenResponse.promise;
 	const refresh = client.refreshOAuth();
 	const command = client.getWithReAuth('/test');
@@ -326,7 +335,13 @@ test('failed OAuth refresh is logged, rejects waiters, and permits a fresh login
 	assert.equal(client.authenticated, false);
 	assert.equal(client.refreshToken, null);
 	assert.equal(client.oauthRefreshInFlight, null);
-	assert.ok(logs.some(([source, entry]) => source === 'Tahoma Refresh OAuth' && entry.message === 'Failed'));
+	assert.ok(logs.some(([source, entry]) => (
+		source === 'Tahoma Refresh OAuth'
+		&& entry.message === 'Failed'
+		&& entry.stack.oauthError.httpStatus === 400
+		&& entry.stack.oauthError.requestId === 'refresh-request-123'
+	)));
+	assert.equal(JSON.stringify(logs).includes('old-refresh'), false);
 	client.httpHelper.post = async () => ({ access_token: 'recovered', refresh_token: 'recovered', expires_in: 3600 });
 	await client.login(client.username, client.password, 'europe', true, true);
 	assert.equal(client.authenticated, true);

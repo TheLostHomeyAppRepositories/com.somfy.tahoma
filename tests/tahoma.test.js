@@ -367,6 +367,61 @@ test('a login requested with the legacy simple method is converted to OAuth', as
 	assert.equal(client.authenticated, true);
 });
 
+test('failed OAuth login logs sanitized server response details', async () =>
+{
+	const { client, logs } = createTahoma();
+	const error = new Error('Request failed with status code 400');
+	error.response = {
+		status: 400,
+		statusText: 'Bad Request',
+		headers: { 'x-request-id': 'request-123' },
+		data: {
+			error: 'invalid_grant',
+			error_description: 'Password rejected for user@example.test',
+			password: 'test-password',
+			refresh_token: 'response-refresh-secret',
+		},
+	};
+	client.httpHelper.post = async () => { throw error; };
+
+	await assert.rejects(
+		client.login('user@example.test', 'test-password', 'europe', true, true),
+		/request failed with status code 400/i,
+	);
+
+	const logEntry = logs.find(([, payload]) => payload && payload.message === 'OAuth login failed');
+	assert.ok(logEntry);
+	assert.equal(logEntry[1].stack.oauthError.httpStatus, 400);
+	assert.equal(logEntry[1].stack.oauthError.requestId, 'request-123');
+	assert.deepEqual(plain(logEntry[1].stack.oauthError.response), {
+		error: 'invalid_grant',
+		error_description: 'Password rejected for [redacted]',
+	});
+	const serializedLogs = JSON.stringify(logs);
+	assert.equal(serializedLogs.includes('user@example.test'), false);
+	assert.equal(serializedLogs.includes('test-password'), false);
+	assert.equal(serializedLogs.includes('response-refresh-secret'), false);
+});
+
+test('successful OAuth login does not log returned access or refresh tokens', async () =>
+{
+	const { client, logs } = createTahoma();
+	client.appInfoLoggingEnabled = () => true;
+	client.httpHelper.post = async () => ({
+		access_token: 'access-token-secret',
+		refresh_token: 'refresh-token-secret',
+		expires_in: 3600,
+	});
+	client.httpHelper.get = async () => 'user@example.test';
+
+	await client.login('user@example.test', 'test-password', 'europe', true, true);
+
+	const serializedLogs = JSON.stringify(logs);
+	assert.equal(serializedLogs.includes('access-token-secret'), false);
+	assert.equal(serializedLogs.includes('refresh-token-secret'), false);
+	assert.equal(serializedLogs.includes('user@example.test'), false);
+});
+
 test('a successful login clears an old login-block issue so device warnings can recover', async () =>
 {
 	const { client } = createTahoma();

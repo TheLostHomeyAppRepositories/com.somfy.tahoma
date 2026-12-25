@@ -23,6 +23,11 @@ class FakeBase
 		}
 	}
 
+	async onAdded()
+	{
+		return Promise.resolve();
+	}
+
 	async getStates()
 	{
 		return this.states;
@@ -158,6 +163,7 @@ test('Zigbee humidity and temperature sensors use existing measurement capabilit
 	};
 	await temperatureDriver.onInit();
 	assert.ok(temperatureDriver.deviceType.includes('zigbee:TemperatureSensorComponent'));
+	assert.ok(temperatureDriver.deviceType.includes('ogp:TemperatureSensor'));
 
 	const TemperatureSensorDevice = loadModule('drivers/io_temperature_sensor/device.js', { '../SensorDevice': FakeBase });
 	const temperatureDevice = new TemperatureSensorDevice();
@@ -165,6 +171,101 @@ test('Zigbee humidity and temperature sensors use existing measurement capabilit
 	await temperatureDevice.onInit();
 	assert.ok(temperatureDevice.capabilitiesXRef.some((xref) => (
 		xref.homeyName === 'measure_temperature' && xref.somfyNameGet === 'core:TemperatureState')));
+
+	const OGPTemperatureDevice = loadModule('drivers/io_temperature_sensor/device.js', { '../SensorDevice': FakeBase });
+	const ogpTemperatureDevice = new OGPTemperatureDevice();
+	const removedCapabilities = [];
+	Object.assign(ogpTemperatureDevice, {
+		getData: () => ({ controllableName: 'ogp:TemperatureSensor' }),
+		hasCapability: () => true,
+		removeCapability: async (name) => removedCapabilities.push(name),
+	});
+	await ogpTemperatureDevice.onInit();
+	assert.deepEqual(JSON.parse(JSON.stringify(ogpTemperatureDevice.capabilitiesXRef)), [
+		{
+			homeyName: 'measure_temperature',
+			somfyNameGet: 'core:TemperatureState',
+			somfyNameSet: [],
+		},
+	]);
+	assert.deepEqual(removedCapabilities.sort(), ['alarm_battery', 'defect_state']);
+});
+
+test('OGP HVAC zone maps thermostat modes and synchronizes reported state', async () =>
+{
+	const HvacDriver = loadModule('drivers/ogp_hvac_zone/driver.js', { '../Driver': FakeBase });
+	const driver = new HvacDriver();
+	await driver.onInit();
+	assert.deepEqual(JSON.parse(JSON.stringify(driver.deviceType)), ['ogp:HvacZone']);
+
+	const HvacDevice = loadModule('drivers/ogp_hvac_zone/device.js', { '../SensorDevice': FakeBase });
+	const device = new HvacDevice();
+	const capabilityListeners = {};
+	const setValues = [];
+	const actions = [];
+	Object.assign(device, {
+		homey: {
+			app: {
+				executeDeviceAction: async (...args) =>
+				{
+					actions.push(args);
+					return { execId: `execution-${actions.length}`, local: false };
+				},
+				isLocalDevice: () => false,
+			},
+		},
+		registerCapabilityListener: (name, listener) => { capabilityListeners[name] = listener; },
+		getData: () => ({ label: 'HVAC zone', deviceURL: 'cloud://gateway/zone' }),
+		getDeviceUrl: () => 'cloud://gateway/zone',
+		getName: () => 'HVAC zone',
+		isRelatedDeviceURL: (eventUrl, deviceUrl) => eventUrl === deviceUrl,
+		setCapabilityValue: async (...args) => setValues.push(args),
+	});
+
+	await device.onInit();
+	assert.deepEqual(JSON.parse(JSON.stringify(device.capabilitiesXRef)), [
+		{
+			homeyName: 'onoff',
+			somfyNameGet: 'core:OnOffState',
+			somfyNameSet: ['off', 'on'],
+			parameters: '',
+			compare: ['off', 'on'],
+		},
+		{
+			homeyName: 'measure_temperature',
+			somfyNameGet: 'core:TemperatureState',
+			somfyNameSet: [],
+		},
+		{
+			homeyName: 'target_temperature',
+			somfyNameGet: 'core:TargetTemperatureState',
+			somfyNameSet: ['setTargetTemperature'],
+		},
+	]);
+
+	await capabilityListeners.ac_thermostat_mode('fanOnly');
+	assert.deepEqual(JSON.parse(JSON.stringify(actions[0][2])), { name: 'setMode', parameters: ['fan'] });
+	await capabilityListeners.ac_thermostat_mode('off');
+	assert.deepEqual(JSON.parse(JSON.stringify(actions[1][2])), { name: 'off', parameters: [] });
+
+	await device.syncEvents([
+		{
+			name: 'DeviceStateChangedEvent',
+			deviceURL: 'cloud://gateway/zone',
+			deviceStates: [
+				{ name: 'core:OnOffState', value: 'on' },
+				{ name: 'core:ModeState', value: 'dry' },
+			],
+		},
+	], false);
+	assert.deepEqual(setValues, [['ac_thermostat_mode', 'dry']]);
+
+	device.states = [
+		{ name: 'core:OnOffState', value: true },
+		{ name: 'core:ModeState', value: 'heat' },
+	];
+	await device.onAdded();
+	assert.deepEqual(setValues[1], ['ac_thermostat_mode', 'heat']);
 });
 
 test('Zigbee AC device syncs remote state change events to the correct capabilities', async () =>

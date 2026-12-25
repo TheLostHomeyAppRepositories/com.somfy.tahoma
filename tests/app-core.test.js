@@ -201,6 +201,8 @@ test('connectivity warning recognizes current cloud cooldown wording and fractio
 	assert.equal(app.isLoginBlockedIssue(cooldown), true);
 	assert.match(app.formatConnectivityWarning(cooldown), /rate-limited/);
 	assert.match(app.formatConnectivityWarning('blocked for 59.5s'), /blocked until/);
+	assert.equal(app.getLoginRetryDelay(cooldown), 61000);
+	assert.equal(app.getLoginRetryDelay('blocked for 59.5s'), 60500);
 	assert.equal(app.isLoginBlockedIssue('ordinary error'), false);
 	assert.equal(app.isLoginBlockedIssue(''), false);
 });
@@ -247,6 +249,33 @@ test('initSync joins concurrent login attempts and retries a false result rather
 	assert.equal(app.initSyncInFlight, null);
 	assert.equal(timers.length, 1);
 	assert.equal(timers[0].delay, 15000);
+});
+
+test('initSync waits for OAuth cooldown and account retry delays after an unsuccessful login', async () =>
+{
+	const { app, timers } = createApp({ username: 'user@example.test', password: 'test-password' });
+	app.tahomaCloud.lastLoginIssue = 'blocked for 120s';
+	app.cloudSessionRetryAfter['user@example.test'] = Date.now() + 60000;
+	app.newLogin_2 = async () => false;
+
+	await app.initSync();
+
+	assert.equal(timers.length, 1);
+	assert.equal(timers[0].delay, 121000);
+});
+
+test('initSync waits for the in-memory session retry delay after a failed OAuth login', async () =>
+{
+	const { app, timers } = createApp({ username: 'user@example.test', password: 'test-password' });
+	app.tahomaCloud.lastLoginIssue = 'Request failed with status code 400';
+	app.cloudSessionRetryAfter['user@example.test'] = Date.now() + 60000;
+	app.newLogin_2 = async () => false;
+
+	await app.initSync();
+
+	assert.equal(timers.length, 1);
+	assert.ok(timers[0].delay > 60000);
+	assert.ok(timers[0].delay <= 61000);
 });
 
 test('missing credentials do not trigger repeated cloud logins', async () =>

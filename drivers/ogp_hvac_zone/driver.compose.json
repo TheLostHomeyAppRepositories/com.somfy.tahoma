@@ -1,0 +1,26 @@
+{
+  "name": {
+    "en": "HVAC Zone",
+    "nl": "HVAC-zone",
+    "da": "HVAC-zone",
+    "de": "HVAC-Zone",
+    "es": "Zona HVAC",
+    "fr": "Zone CVC",
+    "it": "Zona HVAC",
+    "no": "HVAC-sone",
+    "sv": "HVAC-zon",
+    "pl": "Strefa HVAC",
+    "ru": "Зона HVAC",
+    "ko": "HVAC 구역"
+  },
+  "class": "airconditioning",
+  "capabilities": [
+    "onoff",
+    "measure_temperature",
+    "target_temperature",
+    "ac_thermostat_mode"
+  ],
+  "$extends": [
+    "cloudDriver"
+  ]
+}

@@ -475,6 +475,24 @@ test('a forced cloud login clears persisted OAuth throttling and only attempts O
 	assert.equal('oAuthBlockedUntil' in settings, false);
 });
 
+test('automatic cloud login preserves persisted OAuth throttling', async () =>
+{
+	const { app } = createApp({ username: first, password: 'test-password' });
+	const client = { authenticated: false };
+	app.tahomaCloud = client;
+	app.stopSync = async () => {};
+	app.startSync = async () => {};
+	let authArgs;
+	app.ensureCloudSessionAuthenticated = async (...args) =>
+	{
+		authArgs = args;
+		return false;
+	};
+
+	await app.newLogin_2(first, 'test-password', 'europe');
+	assert.equal(authArgs[3], false);
+});
+
 test('device cloud routing does not silently substitute the primary when the owner cannot authenticate', async () =>
 {
 	const { app } = createApp({ accountSessions: [session(second)] });

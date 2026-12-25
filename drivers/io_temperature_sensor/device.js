@@ -44,7 +44,9 @@ class TemperatureSensorDevice extends SensorDevice
 		{
 			controllableName = dd.controllableName.toString().toLowerCase();
 		}
-		if ((controllableName === 'netatmo:temperaturecomponent') || (controllableName === 'io:temperaturemeasurementsensor'))
+		if ((controllableName === 'netatmo:temperaturecomponent')
+			|| (controllableName === 'io:temperaturemeasurementsensor')
+			|| (controllableName === 'ogp:temperaturesensor'))
 		{
 			if (this.hasCapability('alarm_battery'))
 			{

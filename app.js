@@ -1627,7 +1627,7 @@ class myApp extends Homey.App
 
 			await this.stopSync('cloud');
 
-			cloudAuthenticated = await this.ensureCloudSessionAuthenticated(username, password, region, true, 'new-login');
+			cloudAuthenticated = await this.ensureCloudSessionAuthenticated(username, password, region, forceLogin, 'new-login');
 			if (cloudAuthenticated)
 			{
 				this.setPrimaryCloudSession(username);
@@ -3256,6 +3256,7 @@ class myApp extends Homey.App
 			}
 
 			let timeout = 15000;
+			let loginIssue = '';
 
 			try
 			{
@@ -3268,33 +3269,38 @@ class myApp extends Homey.App
 				{
 					return;
 				}
+				loginIssue = this.tahomaCloud && this.tahomaCloud.lastLoginIssue ? this.tahomaCloud.lastLoginIssue : '';
 				this.logInformation('initSync', 'Login unsuccessful; scheduling another attempt');
 			}
 			catch (error)
 			{
 				if (error.message)
 				{
+					loginIssue = error.message;
 					this.logInformation('initSync', `Error: ${error.message}`);
-
-					if (error.message.indexOf('Far Too many') >= 0)
-					{
-						this.homey.clearTimeout(this.boostTimerId);
-						this.boostTimerId = null;
-						this.commandsQueued = 0;
-						timeout = this.homeyIP ? 910000 : 86410000;
-					}
-					else if (error.message === 'Please leave 1 minutes between login attempts')
-					{
-						this.homey.clearTimeout(this.boostTimerId);
-						this.boostTimerId = null;
-						this.commandsQueued = 0;
-						timeout = 61000;
-					}
 				}
 				else
 				{
 					this.logInformation('initSync', error);
 				}
+			}
+
+			if (loginIssue)
+			{
+				timeout = this.getLoginRetryDelay(loginIssue, timeout);
+				if (this.isLoginBlockedIssue(loginIssue))
+				{
+					this.homey.clearTimeout(this.boostTimerId);
+					this.boostTimerId = null;
+					this.commandsQueued = 0;
+				}
+			}
+
+			const normalizedUsername = this.normalizeSessionEmail(effectiveUsername);
+			const retryAfter = this.cloudSessionRetryAfter && this.cloudSessionRetryAfter[normalizedUsername];
+			if (retryAfter > Date.now())
+			{
+				timeout = Math.max(timeout, retryAfter - Date.now() + 1000);
 			}
 
 			// Try again later
@@ -4372,6 +4378,32 @@ class myApp extends Homey.App
 		return (/please leave 1 minutes between (?:cloud )?login attempts/).test(text)
 			|| (text.indexOf('far too many') >= 0)
 			|| (text.indexOf('blocked for ') >= 0);
+	}
+
+	getLoginRetryDelay(message, defaultDelay = 15000)
+	{
+		const text = String(message || '').toLowerCase();
+		if (text.indexOf('far too many') >= 0)
+		{
+			return this.homeyIP ? 910000 : 86410000;
+		}
+
+		if ((/please leave 1 minutes between (?:cloud )?login attempts/).test(text))
+		{
+			return 61000;
+		}
+
+		const blockedMatch = text.match(/blocked for\s+(\d+(?:\.\d+)?)s/);
+		if (blockedMatch)
+		{
+			const seconds = Number(blockedMatch[1]);
+			if (Number.isFinite(seconds) && (seconds > 0))
+			{
+				return Math.ceil(seconds * 1000) + 1000;
+			}
+		}
+
+		return defaultDelay;
 	}
 
 	getCurrentLoginBlockIssue()

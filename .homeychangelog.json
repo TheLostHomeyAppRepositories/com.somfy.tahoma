@@ -1047,6 +1047,6 @@
 		"en": "Updated Somfy cloud login to OAuth only. Added local-token-only connections without a username or password, including token generation, settings management and a choice of credentials or local token when pairing. Improved local token validation and device discovery. Newly added devices now fetch their current states to populate capabilities, including corrected colour-light values. Removed unsupported battery percentages from Somfy IO smoke detectors while retaining separate radio and sensor battery alarms."
 	},
 	"4.0.172": {
-		"en": "Added position feedback, percentage positioning and MY position support for Connectivity Kit ogp:Shutter devices. Added open/closed feedback and pedestrian-position alias support for ogp:Gate devices, including existing devices paired as Gate / Garage Door Opener (RTS)."
+		"en": "Added position feedback, percentage positioning and MY position support for Connectivity Kit ogp:Shutter devices. Added open/closed feedback and pedestrian-position alias support for ogp:Gate devices, including existing devices paired as Gate / Garage Door Opener (RTS). Added support for OGP HVAC zones and temperature sensors. Fixed automatic cloud login retries so they respect OAuth cooldowns. Improved OAuth failure logs with sanitized server response details and request IDs."
 	}
 }
